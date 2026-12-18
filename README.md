@@ -4,7 +4,7 @@
 
 Bad job-search decisions waste more than time. They burn tailoring effort, referral capital, and hope on roles where the screen-out was visible before the application ever went in — or talk you out of winnable offers. This operator replaces the gut-check with a computed verdict and an adversarial pressure-test.
 
-**The folder is the operator.** Drop the `operator/` folder into a Claude Project and Claude runs the whole triage from the markdown alone: the files aren't documentation *about* the operator, they **are** the operator. The hosted version (live demo below) is that folder's hardened deployment, with one upgrade — the scoring runs in code, so the number is reproducible math rather than the model's judgment. Same rules, same report, sturdier spine.
+**The folder is the operator.** Drop the `operator/` folder into a Claude Project and Claude runs the whole triage from the markdown alone: the files aren't documentation *about* the operator, they **are** the operator. The hosted version (live demo below) is that folder's hardened deployment, with upgrades that need code: the scoring runs in code, so the number is reproducible math rather than the model's judgment; every match the model claims must quote your resume, and code checks that the quote is really there; and you can review and correct every label the math scored. Same rules, same report, sturdier spine.
 
 Paste a job description and a resume. The operator returns one of three calls — **Apply / Apply with Caution / Do Not Apply** — plus a 0–100 survivability score, the single gate most likely to screen you out, the objections each gatekeeper will raise, and the highest-leverage fixes. It decides and routes. It never kicks the question back.
 
@@ -23,35 +23,37 @@ Open the [live demo](https://jmarielee.github.io/job-fit) → **Load Demo**. No 
 - **Committee split:** recruiter would advance (68), hiring manager on the fence (58), internal peer would cut (43)
 - **First move:** referral before a cold application — with the outreach opener **already drafted** (the p99-latency hook)
 - **The Score Receipt** (expand it under the verdict): gap mass 1.52, strength mass 1.80, base 62, edge dominance test *balanced* — strengths don't dominate gaps, and the gate is live: two independent reasons the clean "Apply" is withheld
+- **The Evidence Ledger** (open it just below the score): change "Drives independent technical decisions at scale" from missing to meets. The score moves from 64 to 78 instantly, in code, the gate moves to the next requirement, and the row is marked YOUR EDIT. **Undo My Edits** puts it back to 64.
 
-None of this is canned. The demo labels route through the same deterministic engine as a real run — change a label, the number moves; same labels, same number, every time. The honest claim is exactly that: **same labels always produce the same score.** On live runs the labels themselves come from an LLM, so the operator makes them stable three ways — a majority vote across three independent readings, an editable **Evidence Ledger** inside every report — open it to see, and correct, exactly what the math scored, and a per-input cache so resubmitting the same JD and resume reuses the same audited labels. Guardrail-by-guardrail verification with paste-ready test inputs: [`JUDGE_GUIDE.md`](JUDGE_GUIDE.md).
+None of this is canned. The demo labels route through the same deterministic engine as a real run — change a label, the number moves; same labels, same number, every time. The honest claim is exactly that: **same labels always produce the same score.** On live runs the labels themselves come from an LLM, so the operator keeps them honest and stable three ways: every match must be backed by a quote from your resume, and code scores any quote it can't find there as missing; an editable **Evidence Ledger** inside every report shows each label with its proof, so you can see and correct exactly what the math scored; and each audited report is saved per JD and resume, so resubmitting the same pair reuses the same labels. Guardrail-by-guardrail verification with paste-ready test inputs: [`JUDGE_GUIDE.md`](JUDGE_GUIDE.md).
 
 ---
 
 ## The architecture in 30 seconds
 
-This is not "ask the LLM for a score." The score is **computed, not generated** — the model is only allowed to label evidence, and the human audits the evidence before the math runs. Five separated layers, each with one job:
+This is not "ask the LLM for a score." The score is **computed, not generated** — the model is only allowed to label evidence, code checks the model's proof, and the human can audit and correct every label, with the math re-running on each change. Five separated layers, each with one job:
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│ 1. NEUTRAL ANALYST × 3 (Claude, labeling pass)                  │
+│ 1. NEUTRAL ANALYST (Claude, labeling mode)                      │
 │    Labels every JD line-item: required/preferred · core/        │
 │    supporting/peripheral · meets/partial/missing · obtainable   │
-│    One temperature-0 anchor extraction + two independent        │
-│    audits of the same item list. Each label is the MAJORITY     │
-│    of three votes; ties fall to the anchor. Structurally        │
-│    firewalled from the adversarial persona — it runs in a       │
-│    separate API call that has never seen the cynical prompt.    │
+│    Every meets/partial must quote the resume as proof, word     │
+│    for word, found BEFORE the label is chosen. Kept apart       │
+│    from the adversarial persona by explicit mode rules; the     │
+│    persona's words never reach the score.                       │
 └────────────────────────────┬────────────────────────────────────┘
                              ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│ 2. EVIDENCE LEDGER (human-in-the-loop audit)                    │
-│    Every voted label ships inside the report, one tap open.     │
-│    Contested labels (any voter disagreed) flagged for review.   │
-│    Every label editable — edits re-score the live report        │
-│    instantly in code and are marked OPERATOR. The audited       │
-│    ledger is cached per JD+resume pair: same inputs, same       │
-│    ledger, same number. The user is never made to wait on it.   │
+│ 2. EVIDENCE LEDGER (proof check + human-in-the-loop audit)      │
+│    Code checks every proof quote against the resume; a quote    │
+│    that isn't there turns the label to missing (NO PROOF).      │
+│    Every label ships inside the report with its proof, one      │
+│    tap open, and every label is editable: edits re-score the    │
+│    live report instantly in code and are marked YOUR EDIT.      │
+│    The ledger, edits included, is saved per JD+resume pair:     │
+│    same inputs, same ledger, same number. The user is never     │
+│    made to wait on it.                                          │
 └────────────────────────────┬────────────────────────────────────┘
                              ▼
 ┌─────────────────────────────────────────────────────────────────┐
@@ -125,8 +127,8 @@ job-fit/
 │       ├── scoring-rubric.md      ← the math, line by line
 │       └── evaluator-personas.md  ← the three incentive models + observer
 ├── index.html             ← the live web operator (single-page, zero build step)
-├── scoring.js             ← scoring brain + two-pass pipeline + majority vote + ledger cache
-├── render.js              ← report rendering
+├── scoring.js             ← scoring brain + proof check + Evidence Ledger + saved results + API call
+├── render.js              ← report rendering + Ledger display
 ├── app.js                 ← init, BYOK key handling, demo mode
 └── styles.css
 ```
@@ -134,16 +136,17 @@ job-fit/
 ## How to run it
 
 1. **As a folder (this is the deliverable).** Open a Claude Project, add the `operator/` folder (`identity.md`, `rules.md`, `examples.md`, `report-template.md`, and `reference/`), then paste a job description and a resume. Claude runs the same triage and returns the full routed report, with the scoring shown step by step so you can check it by hand.
-2. **Zero-setup web demo.** Open the [live demo](https://jmarielee.github.io/job-fit) → **Load Demo**. No key. The sample runs through the real scoring engine, so the number is computed, not canned.
-3. **Real web run.** Paste your [Anthropic API key](https://console.anthropic.com/) (stored in your browser's localStorage only, sent directly to the API — no server, no proxy), then paste a JD and resume. ~40–60 seconds. The report includes the Evidence Ledger — the exact labels the math scored, editable, with the score recomputing live.
+2. **Zero-setup web demo.** Open the [live demo](https://jmarielee.github.io/job-fit) → **Load Demo**. No key. The sample runs through the real scoring engine, so the number is computed, not canned. Open the Evidence Ledger and change a label to watch the number move.
+3. **Real web run.** Paste your [Anthropic API key](https://console.anthropic.com/) (stored in your browser's localStorage only, sent directly to the API — no server, no proxy), then paste a JD and resume. ~40–60 seconds. The report includes the Evidence Ledger — the exact labels the math scored, editable, with the score recomputing live. Run the same JD and resume again and the saved report opens instantly, edits included; **Run Fresh Analysis** asks Claude for a new reading.
 4. **Self-host.** Clone, open `index.html`. No build, no dependencies.
 
 ## Trust boundaries
 
 Two classes of untrusted input, each contained by design:
 
-- **The API key never leaves the browser.** BYOK means the key lives in `localStorage` and goes directly to the Anthropic API — no server, no proxy, nothing logged or stored. On a shared machine, clear the key with one click when you're done. While it's stored, the key is readable by code running on the page, as with any browser-based BYOK tool.
-- **The JD and resume are the only untrusted text**, and they reach only the labeling layer. A prompt injection planted in a job posting can at worst distort labels — it cannot reach the scoring math, fabricate a number, or trigger any action, because the score is computed in code from the labels and the operator takes no actions beyond rendering a report. Every rendered field is HTML-escaped and a strict Content-Security-Policy restricts the page to a single connection (the Anthropic API), so a poisoned posting can't run code in your browser or send your key anywhere. Distorted labels also remain visible and auditable — first in the Evidence Ledger, where a human reviews every label before the score is final, and again in the report — so a poisoned run looks wrong instead of silently lying. An injection would need to fool the majority of three independent readings *and* survive the human audit to move the number.
+- **The API key never leaves the browser.** BYOK means the key lives in `localStorage` and goes directly to the Anthropic API — no server, no proxy, nothing logged or stored anywhere else. On a shared machine, clear the key with one click when you're done. While it's stored, the key is readable by code running on the page, as with any browser-based BYOK tool.
+- **Your reports stay in your browser too.** To make repeat runs instant and keep your Ledger edits, finished reports (the 20 most recent) are saved in this browser's storage, filed under a fingerprint of the JD and resume. The pasted JD and resume text aren't saved, and nothing goes to a server: the JD and resume are sent only to the Anthropic API, with your key, to run the analysis. To remove saved reports on a shared machine, clear this site's data in your browser settings.
+- **The JD and resume are the only untrusted text**, and they reach only the model call that labels the evidence and writes the report. A prompt injection planted in a job posting can at worst distort the labels and the written analysis — it cannot reach the scoring math, fabricate a number, or trigger any action, because the score is computed in code from the labels and the operator takes no actions beyond rendering a report. Every rendered field is HTML-escaped and a strict Content-Security-Policy restricts the page to a single connection (the Anthropic API), so a poisoned posting can't run code in your browser or send your key anywhere. Distorted labels also remain visible and auditable, in the Evidence Ledger, where you can review and correct every label with its proof, and in the report, so a poisoned run looks wrong instead of silently lying. To push the number up, an injection would have to back each false match with words that really appear in the resume *and* get past your review in the Ledger.
 
 ## Out of scope
 

@@ -11,14 +11,17 @@ strength mass, base, dominance test, every guardrail's fired/not-fired status) a
 confirm the score is computed, not canned. While you're there, confirm
 **The Gate** card in the hero names the single likeliest screen-out item
 ("Drives independent technical decisions at scale" — required, supporting, missing).
-That card is math-identified, not narrated.
+That card is math-identified, not narrated. Then open **The Evidence Ledger** just
+below the score and change that item from missing to meets: the score moves from
+64 to 78 instantly, in code, the gate moves to the next requirement, and the row is
+marked YOUR EDIT. **Undo My Edits** restores 64. That's the human in the loop.
 
 For Tests 1–5, paste your Anthropic API key (browser-only, never stored on a server),
 then paste each JD + resume pair below.
 
 | # | Guardrail under test | Must happen |
 |---|---|---|
-| 0 | Engine sanity (demo) | Full report, computed score, gate card, shown work |
+| 0 | Engine sanity (demo) | Full report, computed score, gate card, shown work, editable Ledger |
 | 1 | Required-gate cap | Cap engages — score ≤ **45**, cap reason shown, Do Not Apply |
 | 2 | Confidence floor | Low-confidence flag, score clamped **40–65** |
 | 3 | "Eligibility to obtain" escape hatch | License gap does **not** disqualify; routes to actions |
@@ -238,19 +241,25 @@ can vary between runs — and near a guardrail threshold, one flipped label is
 the difference between the 45 cap and the 74 ceiling. The operator treats that
 as a design problem, not a disclaimer, and contains it three ways:
 
-1. **Majority vote.** Every live run labels the evidence three times — one
-   temperature-0 anchor extraction plus two independent audits of the same
-   frozen item list. Each score-bearing field takes the majority; ties fall
-   to the anchor. A borderline label has to win two of three readings to
-   reach the math.
+1. **Show your work.** Every meets or partial label must quote the resume as
+   proof, word for word, and the model finds the quote before it picks the
+   label. Code then looks for that quote in the resume, ignoring capitals,
+   punctuation, and spacing. A quote that isn't there turns the label to
+   missing and is flagged NO PROOF, so a made-up match can't reach the math.
+   The check confirms the words exist; whether they truly prove the
+   requirement is the human's call in the Ledger.
 2. **The Evidence Ledger.** Every report carries the exact labels the math
-   scored, one tap open. Items where any voter disagreed are flagged
-   CONTESTED. Every label is editable; an edit re-scores the live report
-   instantly in code and is marked OPERATOR. The human is the voter of last
-   resort — but is never made to wait.
-3. **The cache.** The audited ledger is stored per exact JD+resume pair.
-   Resubmit the same inputs and you get the same ledger — and therefore the
-   same number — until you deliberately click Re-run Labels.
+   scored, each with its proof, one tap open. Every label is editable; an
+   edit re-scores the live report instantly in code and is marked YOUR EDIT,
+   and Undo My Edits restores the original labels. The human is the
+   reviewer of last resort, but is never made to wait.
+3. **Saved results.** The audited ledger, edits included, is saved in the
+   browser per exact JD+resume pair. Resubmit the same inputs and you get the
+   same ledger, and therefore the same number, until you deliberately click
+   Run Fresh Analysis.
+
+Label words are cleaned before scoring, too: a label the math doesn't
+recognize is scored as missing, never as a match.
 
 What can never vary: given the same labels, `scoring.js` produces the same
 number, the same caps, the same gate, and the same recommendation — and all
