@@ -141,7 +141,7 @@ function _identifyGate(jdItems) {
     return _itemWeight(b) - _itemWeight(a);
   });
   const g = candidates[0];
-  return { text: g.text, status: g.status, centrality: g.centrality };
+  return { text: g.text, status: g.status, centrality: g.centrality, proof: g._proof || null };
 }
 function _confidence(o) {
   if ((o.jdItemCount || 0) < 3) return 'low';
@@ -263,6 +263,51 @@ function computeScore(model) {
 }
 /* ===== END SCORING BRAIN ===== */
 
+/* ── PROOF CHECK (show your work) ────────────────────────────────────────
+   Runs BEFORE the scoring brain. For every requirement the model calls a
+   match ("meets" or "partial"), it must copy the resume words that prove it
+   into `evidence`. This code looks for those words in the resume. If they
+   aren't there, the label becomes "missing": no proof, no points.
+   - Matching ignores capital letters, punctuation, bullets, extra spaces,
+     and line breaks, so honest copying always passes.
+   - Proof from two places can be joined with "..."; every part must be found.
+   - A quote under 3 words is too short to prove anything.
+   - Obtainable items (eligibility, trainable duties) aren't proven by the
+     resume, so they skip the check, exactly as the labeling rules intend.
+   Same resume + same labels = same result, every time: no model involved. */
+const PROOF_MIN_WORDS = 3;
+
+function _proofWords(s) {
+  return String(s || '')
+    .toLowerCase()
+    .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')  // é → e
+    .split(/[^\p{L}\p{N}+#%$]+/u)                       // keep c++, c#, 40%, $2m
+    .filter(Boolean);
+}
+function _quoteFound(quote, resumeFlat) {
+  const parts = String(quote || '').split(/\.{3,}|…/).map(_proofWords).filter(p => p.length);
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  if (total < PROOF_MIN_WORDS) return false;
+  return parts.every(p => resumeFlat.includes(' ' + p.join(' ') + ' '));
+}
+function verifyEvidence(jdItems, resumeText) {
+  const resumeFlat = ' ' + _proofWords(resumeText).join(' ') + ' ';
+  let checked = 0, verified = 0, downgraded = 0;
+  const items = (jdItems || []).map(it => {
+    const status = STATUS_ALIASES[_clean(it.status)];
+    const needsProof = (status === 'meets' || status === 'partial') && !_isTrue(it.obtainable);
+    if (!needsProof) return { ...it, _proof: 'not needed' };
+    checked++;
+    if (_quoteFound(it.evidence, resumeFlat)) {
+      verified++;
+      return { ...it, _proof: 'verified' };
+    }
+    downgraded++;
+    return { ...it, status: 'missing', _labeledStatus: status, _proof: 'not found' };
+  });
+  return { items, checked, verified, downgraded };
+}
+
 /* ── SYSTEM PROMPT ───────────────────────────────────────────────────────── */
 
 const systemPrompt = `You operate in two explicit modes during this analysis. Stay in each mode for its designated output — do not let one bleed into the other.
@@ -289,6 +334,7 @@ Ensure every string is clean plain text. Output exact fields requested in the st
 COMPRESSION — applies to EVERY narrative field. People skim; long fields get skipped:
 - Lead with the conclusion. No preamble, no restating the JD or the verdict, no throat-clearing.
 - HARD CAPS: every list has at most 3 items; every string is 160 characters or fewer; gutTake is 220 characters or fewer. Cut adjectives before you cut facts.
+- These caps do NOT apply to jdItems or strengths. List every real requirement in the JD, however many there are, and copy evidence quotes whole.
 - Every field must add NEW information. Never repeat the central gap, the verdict, or a fix that already appears in another field. If two fields would say the same thing, the second must say something new or stay short.
 
 DISTINCT LENSES — each field has ONE job, so the report does not say the same thing three times:
@@ -306,6 +352,7 @@ DECISIVENESS SCALING — match effort to the verdict:
 
 LABELING RULES (Mode 1 — neutral analyst):
 jdItems: break the JD into real line-items. tier = required or preferred, from the JD OWN words (required / must have / minimum / X+ years => required; preferred / strongly preferred / a plus / nice to have / bonus / ideally / a major advantage => preferred; strongly preferred is STILL preferred; ambiguous => preferred). centrality = core (what the role primarily exists to do) / supporting / peripheral, judged against THIS role primary function (a tool or framework is usually peripheral for a judgment or design role). status = meets / partial / missing, strictly from the resume: vocabulary overlap ALONE is not meets, but demonstrated work, projects, or experience that genuinely satisfies the requirement IS meets — even when described in the JD's own language. Downgrade to partial only when evidence is adjacent or incomplete; missing only when there is no evidence at all. Do not downgrade a real, demonstrated capability merely because it shares wording with the JD.
+EVIDENCE (show your work): fill evidence BEFORE you decide status. For every jdItem that is not obtainable, look for the resume words that prove the candidate meets it (for partial, the adjacent or incomplete evidence) and copy them into evidence exactly as written in the resume: one continuous passage of 3 to 30 words, character for character. Do not paraphrase, summarize, reorder, fix typos, or stitch words from different lines into one sentence. If the proof is in two separate places, copy both passages and join them with " ... ". If you cannot copy proof from the resume, evidence is an empty string and status is missing. Obtainable items may leave evidence empty. Code checks every quote against the resume text, and a quote that is not found there turns the label into missing, so copy exactly.
 obtainable: true in two cases — (1) the JD explicitly offers the credential as acquirable: "or eligibility to obtain", "or ability to obtain", "willingness to learn", "or willing to acquire", or training/credentials provided during onboarding; (2) the item is a RESPONSIBILITY or DUTY — work the role performs on the job, not a prerequisite the candidate must bring to day one. Duty signals: item appears under a "Responsibilities", "Duties", "What You'll Do", or "Day-to-Day" section heading; or uses verbs of role performance — administer, record, annotate, transcribe, prepare, attend, operate, maintain, draft, coordinate, file, complete. Duties are trained and performed on the job; a candidate who has never done them yet is not disqualified. Exception: mark obtainable=false if the JD explicitly demands prior performance of that specific duty ("X years doing Y", "proven track record of Z", "experience administering X required"). Hard prerequisites are always obtainable=false regardless of section: active credential currently required, mandatory years-of-experience threshold, prior license with no escape hatch. Both cases are JD-text readings, not candidate judgments.
 CONDITIONAL REQUIREMENTS: Distinguish requirements the candidate must already POSSESS from requirements satisfiable by ELIGIBILITY or WILLINGNESS. When a JD requirement is phrased as "or eligibility to obtain", "or the ability to obtain", "or willing to acquire", "familiarity with or willingness to learn", "comfortable with or willing to", or describes training/credentials provided during onboarding, the requirement is meets as long as the candidate is plausibly eligible/able/willing and nothing disqualifies them. The act of obtaining the credential belongs in recommended actions, NOT as a disqualifying deficit. Reserve partial or missing status for HARD requirements the candidate genuinely lacks: active possession demanded now ("must hold a current X", "X required"), specific years of experience, or a mandatory prior license with no "or obtain" escape hatch. Do not mark a hard must-possess-now requirement as meets just because it is theoretically obtainable — the distinction is whether the JD itself offers the credential as obtainable, not whether it exists in the world.
 strengths: the candidate real strengths for this role, each with centrality (core/supporting/peripheral) and mapsToNeed (true only if it answers a real JD need).
@@ -322,7 +369,8 @@ Framing: a PREFERRED gap is friction to neutralize, never a disqualifier. Never 
    the fingerprint. Changing MODEL_ID or LABEL_RULES_VERSION starts a fresh
    page in the notebook, so an old reading never mixes with new rules. */
 const MODEL_ID = "claude-sonnet-5-5";   // claude-sonnet-4-5 was retired Nov 30, 2026
-const LABEL_RULES_VERSION = 1;          // bump when the labeling rules in the system prompt change
+const LABEL_RULES_VERSION = 2;          // bump when the labeling rules in the system prompt change
+                                        // (2 = evidence quotes added; v1 results had none)
 const NOTEBOOK_KEY = 'jobfit_notebook_v1';
 const NOTEBOOK_MAX = 20;                // keep the 20 most recent results
 
@@ -373,9 +421,18 @@ function showReport(raw, jd, resume, savedAt) {
   // Work on a copy, so the saved labels are never changed by scoring.
   const parsedData = JSON.parse(JSON.stringify(raw));
   // ── deterministic scoring: the model labelled; the number is COMPUTED ──
-  if (parsedData.jdItems && parsedData.jdItems.length) {
+  // No labels means nothing for the math to score. Stop with a clear error
+  // rather than show a number the model made up itself.
+  if (!Array.isArray(parsedData.jdItems) || !parsedData.jdItems.length) {
+    throw new Error('The analysis came back without requirement labels, so no score could be computed');
+  }
+  {
+    // Proof check first: a "match" with no resume quote behind it becomes "missing".
+    const proof = verifyEvidence(parsedData.jdItems, resume);
+    parsedData.jdItems = proof.items;
     const _vote = (parsedData.evaluators || []).map(e => ({ id: e.id, lean: (e.score ?? 50) >= 55 ? "apply" : "skip" }));
     const _b = computeScore({ jdItems: parsedData.jdItems, strengths: parsedData.strengths, evaluators: _vote, resumeLen: resume.length, jdLen: jd.length });
+    _b.proof = { checked: proof.checked, verified: proof.verified, downgraded: proof.downgraded };
     parsedData.survivabilityScore = _b.score;
     parsedData.recommendation     = _b.recommendation;
     parsedData.verdict            = _b.verdict;
@@ -446,7 +503,7 @@ async function runBrief(opts) {
   document.getElementById('stage-loading').classList.add('active');
   startStepper();
 
-  const userQuery = `JOB SPECIFICATIONS:\n${jd}\n\n---\n\nCANDIDATE RESUME:\n${resume}\n\n---\n\nRespond with a single JSON object only. No explanation, no markdown, no code fences. Use exactly this structure:\n{"survivabilityScore":integer,"jdItems":[{"text":"string","tier":"required|preferred","centrality":"core|supporting|peripheral","status":"meets|partial|missing","obtainable":boolean}],"strengths":[{"text":"string","centrality":"core|supporting|peripheral","mapsToNeed":true}],"verdict":"string","recommendation":"string","confidenceLevel":"string","evidenceStrength":"string","angle":"string","hook":"string","bestPathIn":{"path":"string","reason":"string","firstMove":"string"},"companyReality":{"read":"string","risk":"string","watchFor":["string"]},"strategicBrief":{"credibility":["string"],"risks":["string"]},"signalDeficits":[{"signal":"string","whyItMatters":"string","fix":"string"}],"rejectionRisk":{"stages":[{"stage":"string","riskLevel":"string","confidenceLevel":"string","evidenceStrength":"string","headline":"string","evidence":["string"]}]},"shapeRisk":{"level":"string","headline":"string","evidence":["string"],"fix":"string"},"evaluators":[{"id":"string","name":"string","title":"string","agenda":"string","score":integer,"confidenceLevel":"string","evidenceStrength":"string","gutTake":"string","objections":["string"],"evidence":["string"]}],"committeeRead":"string","benchmarkProfile":{"title":"string","summary":"string","likelySignals":["string"],"whereYouCompete":["string"],"whereYouLag":["string"],"marketReality":"string","fastestUpgrade":"string"},"draftedOpener":"string","priorityActions":["string"]}`;
+  const userQuery = `JOB SPECIFICATIONS:\n${jd}\n\n---\n\nCANDIDATE RESUME:\n${resume}\n\n---\n\nRespond with a single JSON object only. No explanation, no markdown, no code fences. Use exactly this structure:\n{"survivabilityScore":integer,"jdItems":[{"text":"string","tier":"required|preferred","centrality":"core|supporting|peripheral","obtainable":boolean,"evidence":"string","status":"meets|partial|missing"}],"strengths":[{"text":"string","centrality":"core|supporting|peripheral","mapsToNeed":true}],"verdict":"string","recommendation":"string","confidenceLevel":"string","evidenceStrength":"string","angle":"string","hook":"string","bestPathIn":{"path":"string","reason":"string","firstMove":"string"},"companyReality":{"read":"string","risk":"string","watchFor":["string"]},"strategicBrief":{"credibility":["string"],"risks":["string"]},"signalDeficits":[{"signal":"string","whyItMatters":"string","fix":"string"}],"rejectionRisk":{"stages":[{"stage":"string","riskLevel":"string","confidenceLevel":"string","evidenceStrength":"string","headline":"string","evidence":["string"]}]},"shapeRisk":{"level":"string","headline":"string","evidence":["string"],"fix":"string"},"evaluators":[{"id":"string","name":"string","title":"string","agenda":"string","score":integer,"confidenceLevel":"string","evidenceStrength":"string","gutTake":"string","objections":["string"],"evidence":["string"]}],"committeeRead":"string","benchmarkProfile":{"title":"string","summary":"string","likelySignals":["string"],"whereYouCompete":["string"],"whereYouLag":["string"],"marketReality":"string","fastestUpgrade":"string"},"draftedOpener":"string","priorityActions":["string"]}`;
 
   const requestPayload = {
     model: MODEL_ID,

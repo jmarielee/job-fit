@@ -178,6 +178,16 @@ function initCollapsibles() {
   });
 }
 
+/* Proof check summary for the Score Receipt (counts come from verifyEvidence). */
+function proofLine(p) {
+  if (!p) return 'not run (the sample has no resume to check)';
+  if (!p.checked) return 'no matches needed proof';
+  if (p.downgraded) {
+    return `FIRED: ${p.downgraded} of ${p.checked} match(es) had no proof in the resume, scored as missing`;
+  }
+  return `all ${p.checked} match(es) proven by quotes found in the resume`;
+}
+
 /* ── SCORE RECEIPT ────────────────────────────────────────────────────────
    The shown work: every number here comes from d._brain, computed in
    scoring.js. Pure display — proof the score is computed, not generated.
@@ -214,6 +224,7 @@ function buildScoreReceipt(d) {
     `core-gate ceiling 74 — ${b.gateCapped ? 'FIRED: live core required gate' : 'not fired'}`,
     `confidence floor — ${b.lowConfidence ? 'FIRED: clamped 40–65, flagged low confidence' : 'not fired'}`,
     `label check — ${b.unrecognized ? 'FIRED: ' + b.unrecognized + ' label(s) not recognized, scored as missing' : 'all labels recognized'}`,
+    `proof check — ${proofLine(b.proof)}`,
   ].map(g => `<div style="${mono}font-size:0.7rem;color:var(--text-secondary);padding:0.15rem 0;line-height:1.45;">· ${g}</div>`).join('');
 
   const routing = `score ${b.score} + ${b.vote.apply}/3 apply leans + `
@@ -278,7 +289,9 @@ function render(d) {
   const gateFlag = document.getElementById('gateFlag');
   const gate = d._brain && d._brain.gate;
   if (gate) {
-    const statusWord = gate.status === 'partial' ? 'stated but not demonstrated' : 'no evidence in your resume';
+    const statusWord = gate.proof === 'not found'
+      ? 'called a match, but no proof could be quoted from your resume'
+      : gate.status === 'partial' ? 'stated but not demonstrated' : 'no evidence in your resume';
     document.getElementById('gateFlagText').textContent = gate.text;
     document.getElementById('gateFlagNote').textContent =
       `Required, ${gate.centrality} to the role, ${statusWord}. A screen runs on requirements like this before a human ever weighs the rest of your fit. Neutralize it before you apply.`;
