@@ -536,6 +536,23 @@ function render(d) {
   initCollapsibles();
 }
 
+/* ── SAVED-RESULT NOTE ───────────────────────────────────────────────────
+   Shown when the report came from the notebook, so you always know whether
+   you're looking at a saved reading or a fresh one. */
+function setSavedNote(savedAt) {
+  const note = document.getElementById('savedNote');
+  if (!note) return;
+  if (savedAt) {
+    const when = new Date(savedAt).toLocaleString(undefined,
+      { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    document.getElementById('savedNoteText').textContent =
+      `⬡ Saved result from ${when} for this exact job and resume. Same labels, same score.`;
+    note.style.display = '';
+  } else {
+    note.style.display = 'none';
+  }
+}
+
 /* ── DRAFTED OPENER COPY (restored) ─────────────────────────────────────── */
 function copyOpener() {
   const body = document.getElementById('openerBody');

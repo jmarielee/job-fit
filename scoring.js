@@ -311,9 +311,96 @@ CONDITIONAL REQUIREMENTS: Distinguish requirements the candidate must already PO
 strengths: the candidate real strengths for this role, each with centrality (core/supporting/peripheral) and mapsToNeed (true only if it answers a real JD need).
 Framing: a PREFERRED gap is friction to neutralize, never a disqualifier. Never call a preferred gap table stakes, a bottleneck, or a wall. A REQUIRED gap on a core or supporting item is a real gate.`;
 
+/* ── THE NOTEBOOK (saved results) ────────────────────────────────────────
+   A finished run is saved in this browser, filed under a fingerprint of the
+   exact job description + resume. Paste the same pair again and the tool
+   shows the saved result instead of asking the model again: same labels,
+   same score, no wait, no cost. "Run Fresh Analysis" skips the notebook,
+   and the fresh result replaces the saved one.
+   The job description and resume text are not saved, only the fingerprint
+   and the finished report. Spacing and line-break differences don't change
+   the fingerprint. Changing MODEL_ID or LABEL_RULES_VERSION starts a fresh
+   page in the notebook, so an old reading never mixes with new rules. */
+const MODEL_ID = "claude-sonnet-5-5";   // claude-sonnet-4-5 was retired Nov 30, 2026
+const LABEL_RULES_VERSION = 1;          // bump when the labeling rules in the system prompt change
+const NOTEBOOK_KEY = 'jobfit_notebook_v1';
+const NOTEBOOK_MAX = 20;                // keep the 20 most recent results
+
+function _fingerprint(str) {
+  // Small, fast text fingerprint (cyrb53). Same text in, same code out.
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36) + '-' + str.length;
+}
+function notebookId(jd, resume) {
+  const flat = s => String(s).replace(/\s+/g, ' ').trim();
+  return MODEL_ID + '|r' + LABEL_RULES_VERSION + '|' + _fingerprint(flat(jd) + '\u0000' + flat(resume));
+}
+function _readNotebook() {
+  try {
+    const nb = JSON.parse(localStorage.getItem(NOTEBOOK_KEY) || '{}');
+    return (nb && typeof nb === 'object') ? nb : {};
+  } catch (_) { return {}; }
+}
+function notebookGet(id) {
+  const entry = _readNotebook()[id];
+  return (entry && entry.report && entry.savedAt) ? entry : null;
+}
+function notebookSave(id, report) {
+  try {
+    const nb = _readNotebook();
+    nb[id] = { savedAt: Date.now(), report };
+    // Keep only the most recent results so browser storage never fills up.
+    Object.keys(nb)
+      .sort((a, b) => nb[b].savedAt - nb[a].savedAt)
+      .slice(NOTEBOOK_MAX)
+      .forEach(k => delete nb[k]);
+    localStorage.setItem(NOTEBOOK_KEY, JSON.stringify(nb));
+  } catch (_) { /* storage blocked or full: the run still works, it just isn't saved */ }
+}
+
+/* ── SHOW A REPORT (fresh or saved) ──────────────────────────────────────
+   Both paths go through the same scoring brain, so a saved result is scored
+   by the same math as a fresh one. savedAt is a timestamp for a saved
+   result, or null for a fresh one. */
+function showReport(raw, jd, resume, savedAt) {
+  // Work on a copy, so the saved labels are never changed by scoring.
+  const parsedData = JSON.parse(JSON.stringify(raw));
+  // ── deterministic scoring: the model labelled; the number is COMPUTED ──
+  if (parsedData.jdItems && parsedData.jdItems.length) {
+    const _vote = (parsedData.evaluators || []).map(e => ({ id: e.id, lean: (e.score ?? 50) >= 55 ? "apply" : "skip" }));
+    const _b = computeScore({ jdItems: parsedData.jdItems, strengths: parsedData.strengths, evaluators: _vote, resumeLen: resume.length, jdLen: jd.length });
+    parsedData.survivabilityScore = _b.score;
+    parsedData.recommendation     = _b.recommendation;
+    parsedData.verdict            = _b.verdict;
+    if (_b.lowConfidence) parsedData.confidenceLevel = "low";
+    parsedData._brain = _b;
+  }
+  render(parsedData);
+  setSavedNote(savedAt);
+  finishStepper();
+
+  setTimeout(() => {
+    document.getElementById('stage-input').classList.remove('active');
+    document.getElementById('stage-loading').classList.remove('active');
+    document.getElementById('stage-result').classList.add('active');
+    window.scrollTo(0, 0);
+    revealSections();
+  }, savedAt ? 0 : 650);
+}
+
 /* ── MAIN API CALL ───────────────────────────────────────────────────────── */
 
-async function runBrief() {
+async function runBrief(opts) {
+  // opts.fresh = true skips the notebook (the "Run Fresh Analysis" button).
+  // A normal button click passes a click event here, which has no .fresh.
+  const fresh = !!(opts && opts.fresh === true);
   const jd = document.getElementById('jdInput').value.trim();
   const resume = document.getElementById('resumeInput').value.trim();
   const btn = document.getElementById('runBtn');
@@ -340,6 +427,18 @@ async function runBrief() {
     return;
   }
 
+  // Check the notebook first: same job + same resume = same saved result.
+  const nbId = notebookId(jd, resume);
+  if (!fresh) {
+    const saved = notebookGet(nbId);
+    if (saved) {
+      try {
+        showReport(saved.report, jd, resume, saved.savedAt);
+        return;
+      } catch (_) { /* saved result couldn't be shown: fall through to a fresh run */ }
+    }
+  }
+
   btn.disabled = true;
   btn.classList.add('loading');
   btn.querySelector('.btn-label').textContent = 'Deconstructing…';
@@ -350,8 +449,7 @@ async function runBrief() {
   const userQuery = `JOB SPECIFICATIONS:\n${jd}\n\n---\n\nCANDIDATE RESUME:\n${resume}\n\n---\n\nRespond with a single JSON object only. No explanation, no markdown, no code fences. Use exactly this structure:\n{"survivabilityScore":integer,"jdItems":[{"text":"string","tier":"required|preferred","centrality":"core|supporting|peripheral","status":"meets|partial|missing","obtainable":boolean}],"strengths":[{"text":"string","centrality":"core|supporting|peripheral","mapsToNeed":true}],"verdict":"string","recommendation":"string","confidenceLevel":"string","evidenceStrength":"string","angle":"string","hook":"string","bestPathIn":{"path":"string","reason":"string","firstMove":"string"},"companyReality":{"read":"string","risk":"string","watchFor":["string"]},"strategicBrief":{"credibility":["string"],"risks":["string"]},"signalDeficits":[{"signal":"string","whyItMatters":"string","fix":"string"}],"rejectionRisk":{"stages":[{"stage":"string","riskLevel":"string","confidenceLevel":"string","evidenceStrength":"string","headline":"string","evidence":["string"]}]},"shapeRisk":{"level":"string","headline":"string","evidence":["string"],"fix":"string"},"evaluators":[{"id":"string","name":"string","title":"string","agenda":"string","score":integer,"confidenceLevel":"string","evidenceStrength":"string","gutTake":"string","objections":["string"],"evidence":["string"]}],"committeeRead":"string","benchmarkProfile":{"title":"string","summary":"string","likelySignals":["string"],"whereYouCompete":["string"],"whereYouLag":["string"],"marketReality":"string","fastestUpgrade":"string"},"draftedOpener":"string","priorityActions":["string"]}`;
 
   const requestPayload = {
-    // claude-sonnet-4-5 was retired Nov 30, 2026 (requests to it return 404).
-    model: "claude-sonnet-5-5",
+    model: MODEL_ID,
     // Sonnet 5.5 thinks before answering by default. "between_tools" is its
     // lowest setting and, with no tools in the request, returns text only,
     // so all of max_tokens goes to the JSON report, as it did on 4.5.
@@ -406,25 +504,10 @@ async function runBrief() {
 
     const cleaned = rawText.trim().replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```\s*$/,'');
     const parsedData = JSON.parse(cleaned);
-    // ── deterministic scoring: the model labelled; the number is COMPUTED ──
-    if (parsedData.jdItems && parsedData.jdItems.length) {
-      const _vote = (parsedData.evaluators || []).map(e => ({ id: e.id, lean: (e.score ?? 50) >= 55 ? "apply" : "skip" }));
-      const _b = computeScore({ jdItems: parsedData.jdItems, strengths: parsedData.strengths, evaluators: _vote, resumeLen: resume.length, jdLen: jd.length });
-      parsedData.survivabilityScore = _b.score;
-      parsedData.recommendation     = _b.recommendation;
-      parsedData.verdict            = _b.verdict;
-      if (_b.lowConfidence) parsedData.confidenceLevel = "low";
-      parsedData._brain = _b;
-    }
-    render(parsedData);
-    finishStepper();
-
-    setTimeout(() => {
-      document.getElementById('stage-loading').classList.remove('active');
-      document.getElementById('stage-result').classList.add('active');
-      window.scrollTo(0, 0);
-      revealSections();
-    }, 650);
+    // Show it, then write this reading in the notebook (as the model returned
+    // it). Saving after the report draws means a broken report is never saved.
+    showReport(parsedData, jd, resume, null);
+    notebookSave(nbId, parsedData);
 
   } catch(err) {
     finishStepper();

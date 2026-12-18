@@ -95,8 +95,16 @@ function runDemo() {
   }, 2200);
 }
 
+// "Run Fresh Analysis": go back to the inputs (still filled in) and run them
+// again without the notebook. The new result replaces the saved one.
+function runFresh() {
+  resetToInput();
+  runBrief({ fresh: true });
+}
+
 function resetToInput() {
   document.getElementById('stage-result').classList.remove('active');
+  setSavedNote(null);
   document.getElementById('section-ledger').style.display = 'none';
   ['ledgerItems','ledgerStrengths'].forEach(id => { document.getElementById(id).innerHTML = ''; });
   ['credBullets','riskBullets','riskStages','evaluators','actions',
@@ -137,6 +145,7 @@ window.addEventListener('DOMContentLoaded', () => {
   document.getElementById('demoBtn').addEventListener('click', runDemo);
   document.getElementById('runBtn').addEventListener('click', runBrief);
   document.getElementById('resetBtn').addEventListener('click', resetToInput);
+  document.getElementById('freshBtn').addEventListener('click', runFresh);
   document.getElementById('openerCopyBtn').addEventListener('click', copyOpener);
  
 });
