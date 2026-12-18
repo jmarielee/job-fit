@@ -38,6 +38,48 @@ const CAP_VALUE     = 45;   // required-gate cap
 const GATE_CORE_CEIL = 74;  // a live CORE required gate can't read as "Strong Candidate" — capped into "Viable but Exposed"
 const TIE_FACTOR    = 1.3;  // edge-vs-gap dominance threshold
 
+/* ── LABEL CLEANUP ───────────────────────────────────────────────────────
+   The model sometimes writes a label a little differently ("Missing",
+   "met", "not met", or "false" as a word). Before any math runs, every
+   label is lowercased and matched to the words the math knows. A status
+   the math can't recognize is scored as MISSING (never as a match) and
+   counted, so the Score Receipt can show it. */
+const STATUS_ALIASES = {
+  meets: 'meets', met: 'meets', meet: 'meets', 'fully meets': 'meets',
+  partial: 'partial', partially: 'partial', 'partially meets': 'partial', 'partially met': 'partial',
+  missing: 'missing', 'not met': 'missing', 'does not meet': 'missing', none: 'missing',
+};
+const TIER_ALIASES = { required: 'required', preferred: 'preferred' };
+const CENT_ALIASES = { core: 'core', supporting: 'supporting', peripheral: 'peripheral' };
+
+function _clean(v) { return String(v ?? '').trim().toLowerCase(); }
+function _isTrue(v) { return v === true || _clean(v) === 'true'; }
+
+function _normalizeItems(jdItems) {
+  let unrecognized = 0;
+  const items = (jdItems || []).map(it => {
+    const status     = STATUS_ALIASES[_clean(it.status)];
+    const tier       = TIER_ALIASES[_clean(it.tier)];
+    const centrality = CENT_ALIASES[_clean(it.centrality)];
+    if (!status || !tier || !centrality) unrecognized++;
+    return {
+      ...it,
+      status:     status || 'missing',        // unknown status never counts as a match
+      tier:       tier || 'required',         // same default as before
+      centrality: centrality || 'supporting', // same default as before
+      obtainable: _isTrue(it.obtainable),     // the word "false" no longer counts as true
+    };
+  });
+  return { items, unrecognized };
+}
+function _normalizeStrengths(strengths) {
+  return (strengths || []).map(s => ({
+    ...s,
+    centrality: CENT_ALIASES[_clean(s.centrality)] || 'supporting',
+    mapsToNeed: _isTrue(s.mapsToNeed),
+  }));
+}
+
 function _itemWeight(it) {
   const t = TIER_W[it.tier] != null ? TIER_W[it.tier] : TIER_W.required;
   const c = CENT_W[it.centrality] != null ? CENT_W[it.centrality] : CENT_W.supporting;
@@ -122,8 +164,13 @@ function _tallyVote(evaluators) {
   return { apply, skip };
 }
 function computeScore(model) {
-  const gaps = _computeGaps(model.jdItems);
-  const str  = _computeStrength(model.strengths);
+  // Clean every label first, so the math only ever sees words it knows.
+  const norm      = _normalizeItems(model.jdItems);
+  const jdItems   = norm.items;
+  const strengths = _normalizeStrengths(model.strengths);
+
+  const gaps = _computeGaps(jdItems);
+  const str  = _computeStrength(strengths);
 
   const base          = 100 * (1 - gaps.gNorm);
   const bonus         = EDGE_BONUS[str.best] || 0;
@@ -132,7 +179,7 @@ function computeScore(model) {
   score = Math.max(0, score);
 
   // Guard 1 — required-gate cap (preferred items can NEVER trigger this)
-  const reqMiss = _requiredCoreMissing(model.jdItems);
+  const reqMiss = _requiredCoreMissing(jdItems);
   let capped = false, capReason = '';
   if (reqMiss >= 2) {
     capped = true;
@@ -142,7 +189,7 @@ function computeScore(model) {
 
   // Guard 3 — confidence floor (thin inputs can't produce an extreme verdict)
   const conf = _confidence({
-    jdItemCount: (model.jdItems || []).length,
+    jdItemCount: jdItems.length,
     resumeLen: model.resumeLen || 0,
     jdLen: model.jdLen || 0,
   });
@@ -159,7 +206,7 @@ function computeScore(model) {
   // clean "Apply" below, but doesn't clamp the number — partials already cost
   // score in the base math. A supporting gate never caps. A gate NEVER rescues
   // a weak score.
-  const gate = _identifyGate(model.jdItems);
+  const gate = _identifyGate(jdItems);
   let gateCapped = false;
   if (gate && gate.centrality === 'core' && gate.status === 'missing' && score > GATE_CORE_CEIL) {
     score = GATE_CORE_CEIL;
@@ -211,6 +258,7 @@ function computeScore(model) {
     gWeighted: +gaps.G.toFixed(2), sWeighted: +str.S.toFixed(2),
     edgeVsGap: evg, capped, capReason, lowConfidence,
     vote, recommendation, verdict, divergent, reqMiss, committeeNote, gate, gateCapped,
+    unrecognized: norm.unrecognized,
   };
 }
 /* ===== END SCORING BRAIN ===== */
