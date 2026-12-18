@@ -302,8 +302,15 @@ async function runBrief() {
   const userQuery = `JOB SPECIFICATIONS:\n${jd}\n\n---\n\nCANDIDATE RESUME:\n${resume}\n\n---\n\nRespond with a single JSON object only. No explanation, no markdown, no code fences. Use exactly this structure:\n{"survivabilityScore":integer,"jdItems":[{"text":"string","tier":"required|preferred","centrality":"core|supporting|peripheral","status":"meets|partial|missing","obtainable":boolean}],"strengths":[{"text":"string","centrality":"core|supporting|peripheral","mapsToNeed":true}],"verdict":"string","recommendation":"string","confidenceLevel":"string","evidenceStrength":"string","angle":"string","hook":"string","bestPathIn":{"path":"string","reason":"string","firstMove":"string"},"companyReality":{"read":"string","risk":"string","watchFor":["string"]},"strategicBrief":{"credibility":["string"],"risks":["string"]},"signalDeficits":[{"signal":"string","whyItMatters":"string","fix":"string"}],"rejectionRisk":{"stages":[{"stage":"string","riskLevel":"string","confidenceLevel":"string","evidenceStrength":"string","headline":"string","evidence":["string"]}]},"shapeRisk":{"level":"string","headline":"string","evidence":["string"],"fix":"string"},"evaluators":[{"id":"string","name":"string","title":"string","agenda":"string","score":integer,"confidenceLevel":"string","evidenceStrength":"string","gutTake":"string","objections":["string"],"evidence":["string"]}],"committeeRead":"string","benchmarkProfile":{"title":"string","summary":"string","likelySignals":["string"],"whereYouCompete":["string"],"whereYouLag":["string"],"marketReality":"string","fastestUpgrade":"string"},"draftedOpener":"string","priorityActions":["string"]}`;
 
   const requestPayload = {
-    model: "claude-sonnet-4-5",
-    max_tokens: 16000,
+    // claude-sonnet-4-5 was retired Nov 30, 2026 (requests to it return 404).
+    model: "claude-sonnet-5-5",
+    // Sonnet 5.5 thinks before answering by default. "between_tools" is its
+    // lowest setting and, with no tools in the request, returns text only,
+    // so all of max_tokens goes to the JSON report, as it did on 4.5.
+    thinking: { type: "between_tools" },
+    // Sonnet 5.5 counts about 30% more tokens for the same text, so the
+    // limit is raised from 16000 to leave room for the full JSON report.
+    max_tokens: 20000,
     system: systemPrompt,
     messages: [{ role: "user", content: userQuery }]
   };
@@ -327,11 +334,23 @@ async function runBrief() {
     }
 
     if (!response.ok) {
-      throw new Error(`Inference engine connection failure: STATUS ${response.status}`);
+      // Show the API's own reason (e.g. "model not found") instead of only the code.
+      let apiMsg = "";
+      try {
+        const errBody = await response.json();
+        apiMsg = errBody?.error?.message ? ` (${errBody.error.message})` : "";
+      } catch (_) { /* body was not JSON; keep the status code alone */ }
+      throw new Error(`Inference engine connection failure: STATUS ${response.status}${apiMsg}`);
     }
 
     const result = await response.json();
-    const rawText = result?.content?.[0]?.text;
+    if (result?.stop_reason === "max_tokens") {
+      throw new Error("Report was cut off before it finished (max_tokens reached)");
+    }
+    // Read the text block by its type; newer models can return other block
+    // types (such as thinking) before the text.
+    const textBlock = (result?.content || []).find(b => b.type === "text");
+    const rawText = textBlock?.text;
 
     if (!rawText) {
       throw new Error("Diagnostic report generated empty content payload.");
@@ -361,7 +380,9 @@ async function runBrief() {
 
   } catch(err) {
     finishStepper();
-    errTxt.textContent = 'Diagnostic Execution Halted: ' + err.message + '. Verify your API key credentials.';
+    // Only point at the key when the API actually rejected the key (401/403).
+    const keyHint = /STATUS (401|403)\b/.test(err.message) ? ' Verify your API key credentials.' : '';
+    errTxt.textContent = 'Diagnostic Execution Halted: ' + err.message + '.' + keyHint;
     errBox.className = 'visible';
     document.getElementById('stage-loading').classList.remove('active');
     document.getElementById('stage-input').classList.add('active');
