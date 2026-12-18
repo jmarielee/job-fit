@@ -242,6 +242,7 @@ function buildScoreReceipt(d) {
     + `<div style="${mono}font-size:0.7rem;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.05em;padding:0.5rem 0 0.15rem;border-top:1px solid var(--border-subtle);margin-top:0.3rem;">Guardrails</div>`
     + guards
     + row('Committee', b.committeeNote || '—')
+    + row('Your edits', b.edits ? b.edits + ' label(s) changed by you in the Evidence Ledger' : 'none')
     + row('Routing', routing)
     + row('Final score', b.score + ' / 100')
     + `<div style="${mono}font-size:0.65rem;color:var(--text-muted);padding-top:0.6rem;line-height:1.5;">The model only labeled the evidence. Every value above was computed deterministically in scoring.js — same labels, same number, every run.</div>`
@@ -585,9 +586,9 @@ function copyOpener() {
 
 /* ═══════════════════════════════════════════════════════════════════════════
    EVIDENCE LEDGER — the human-audit stage between labeling and scoring.
-   The model extracts. The vote stabilizes. The human corrects. The math
-   scores ONLY what this ledger says. Every control here re-runs
-   computeScore() locally — no API call, no drift, no surprises.
+   The model labels and quotes its proof. The code checks the proof. You
+   correct anything wrong. The math scores ONLY what this ledger says.
+   Every control here re-runs computeScore() locally: no API call.
    ─────────────────────────────────────────────────────────────────────── */
 
 let loadingPhaseStatus = null;
@@ -614,15 +615,23 @@ function _checkHTML(kind, index, field, current, labelText) {
   return `<label class="ledger-ctl ledger-ctl-check"><span class="ledger-ctl-label">${labelText}</span>` +
          `<input type="checkbox" data-kind="${kind}" data-index="${index}" data-field="${field}"${current ? ' checked' : ''}></label>`;
 }
-function _consensusChip(c) {
-  if (!c) return '';
-  if (c.human) return `<span class="ledger-chip chip-human">OPERATOR</span>`;
-  if (c.voters <= 1) return `<span class="ledger-chip chip-single">1 READING</span>`;
-  if (c.contested) {
-    const minAgree = Math.min.apply(null, Object.values(c.fields));
-    return `<span class="ledger-chip chip-contested">${minAgree}/${c.voters} SPLIT</span>`;
+function _rowChip(it) {
+  if (it._human)               return `<span class="ledger-chip chip-human">YOUR EDIT</span>`;
+  if (it._proof === 'verified')  return `<span class="ledger-chip chip-unanimous">PROVEN</span>`;
+  if (it._proof === 'not found') return `<span class="ledger-chip chip-contested">NO PROOF</span>`;
+  return '';
+}
+function _proofHTML(it) {
+  const q = String(it.evidence || '').trim();
+  if (it._proof === 'verified') {
+    return `<div class="ledger-proof">Proof from your resume: “${esc(q)}”</div>`;
   }
-  return `<span class="ledger-chip chip-unanimous">${c.voters}/${c.voters} UNANIMOUS</span>`;
+  if (it._proof === 'not found') {
+    const what = q ? `Quoted as proof, but not in your resume: “${esc(q)}”` : 'No proof was quoted from your resume.';
+    const changed = (!it._human && it._labeledStatus) ? ` Changed from ${esc(it._labeledStatus)} to missing.` : '';
+    return `<div class="ledger-proof no-proof">${what}${changed}</div>`;
+  }
+  return '';
 }
 
 function renderLedgerRows() {
@@ -631,12 +640,13 @@ function renderLedgerRows() {
   const L = RUN.ledger;
 
   itemsEl.innerHTML = L.jdItems.map((it, i) => {
-    const c = L.consensus[i];
-    return `<div class="ledger-row${c && c.contested ? ' contested' : ''}${c && c.human ? ' human' : ''}">
+    const flagged = it._proof === 'not found' && !it._human;
+    return `<div class="ledger-row${flagged ? ' contested' : ''}${it._human ? ' human' : ''}">
       <div class="ledger-row-head">
         <span class="ledger-item-text">${esc(it.text)}</span>
-        ${_consensusChip(c)}
+        ${_rowChip(it)}
       </div>
+      ${_proofHTML(it)}
       <div class="ledger-row-ctls">
         ${_selectHTML('item', i, 'status', STATUS_OPTS, it.status)}
         ${_selectHTML('item', i, 'tier', TIER_OPTS, it.tier)}
@@ -650,7 +660,7 @@ function renderLedgerRows() {
     return `<div class="ledger-row${s._human ? ' human' : ''}">
       <div class="ledger-row-head">
         <span class="ledger-item-text">${esc(s.text)}</span>
-        ${s._human ? '<span class="ledger-chip chip-human">OPERATOR</span>' : ''}
+        ${s._human ? '<span class="ledger-chip chip-human">YOUR EDIT</span>' : ''}
       </div>
       <div class="ledger-row-ctls">
         ${_selectHTML('strength', i, 'centrality', CENT_OPTS, s.centrality)}
@@ -659,7 +669,8 @@ function renderLedgerRows() {
     </div>`;
   }).join('');
 
-  // One delegated listener per container; change → edit → recompute → repaint chips
+  // One delegated listener per container: change → edit → re-score → redraw.
+  // Focus goes back to the control you just changed, so keyboard use isn't lost.
   [itemsEl, strengthsEl].forEach(el => {
     el.onchange = (e) => {
       const t = e.target;
@@ -667,7 +678,8 @@ function renderLedgerRows() {
       if (!kind || !field) return;
       const value = t.type === 'checkbox' ? t.checked : t.value;
       applyLedgerEdit(kind, index, field, value);
-      renderLedgerRows(); // repaint so the row's chip flips to OPERATOR
+      const again = document.querySelector(`[data-kind="${kind}"][data-index="${index}"][data-field="${field}"]`);
+      if (again) again.focus();
     };
   });
 }
@@ -691,21 +703,40 @@ function updateLedgerPreview(brain) {
   document.getElementById('ledgerScoreNote').innerHTML = notes.map(esc).join('<br>');
 }
 
+function _whenText(ts) {
+  return new Date(ts).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
 function renderLedgerSection() {
   const section = document.getElementById('section-ledger');
-  if (!RUN || !RUN.ledger) { if (section) section.style.display = 'none'; return; } // demo mode has no ledger
-  const cacheNote = document.getElementById('ledgerCacheNote');
-  if (RUN.ledger.fromCache) {
-    cacheNote.style.display = '';
-    cacheNote.textContent = '⬡ Labels reused from cache for this exact JD + resume pair — same ledger, same number. Use Re-run Labels for a fresh extraction.';
+  if (!RUN || !RUN.ledger) { if (section) section.style.display = 'none'; return; }
+
+  // Note at the top of the ledger: are your edits in play?
+  const editNote = document.getElementById('ledgerCacheNote');
+  const edits = LAST_REPORT && LAST_REPORT._brain ? LAST_REPORT._brain.edits : 0;
+  if (edits && RUN.editedAt && !RUN.isDemo) {
+    editNote.textContent = `⬡ Includes ${edits} edit(s) by you, saved ${_whenText(RUN.editedAt)} for this exact job and resume.`;
+    editNote.style.display = '';
+  } else if (edits) {
+    editNote.textContent = RUN.isDemo
+      ? `⬡ ${edits} edit(s) by you. The sample isn't saved.`
+      : `⬡ ${edits} edit(s) by you. This browser wouldn't let them be saved, so they'll be gone if you leave.`;
+    editNote.style.display = '';
   } else {
-    cacheNote.style.display = 'none';
+    editNote.style.display = 'none';
   }
-  const contested = (RUN.ledger.consensus || []).filter(c => c.contested).length;
+
+  // Section chip: how many requirements lost a "match" for lack of proof
+  const noProof = RUN.ledger.jdItems.filter(it => it._proof === 'not found' && !it._human).length;
   const chip = section.querySelector('.section-chip');
-  if (chip) chip.textContent = contested > 0 ? String(contested) + '⚠' : '⬡';
+  if (chip) chip.textContent = noProof > 0 ? String(noProof) + '⚠' : '⬡';
+
+  document.getElementById('ledgerFootnote').textContent = RUN.isDemo
+    ? 'Sample labels. Change any label and the score recomputes instantly, in code. Nothing in the sample is saved.'
+    : 'Claude labeled each requirement and had to quote your resume as proof. A quote that isn\'t in your resume is scored as missing. Change any label and the score recomputes instantly, in code. Your changes are saved for this exact job and resume. The written analysis stays as Claude first wrote it.';
+
   renderLedgerRows();
-  updateLedgerPreview(LAST_REPORT && LAST_REPORT._brain ? LAST_REPORT._brain : ledgerScore());
+  updateLedgerPreview(LAST_REPORT._brain);
+  document.getElementById('ledgerActions').style.display = edits ? '' : 'none';
   section.style.display = '';
-  document.getElementById('rewriteReportBtn').style.display = 'none';
 }

@@ -413,33 +413,126 @@ function notebookSave(id, report) {
   } catch (_) { /* storage blocked or full: the run still works, it just isn't saved */ }
 }
 
+/* ── THE LEDGER (what the math scores) ───────────────────────────────────
+   RUN is the run on screen. Its ledger holds the exact labels the math
+   scores: the model's labels after the label cleanup and the proof check,
+   plus any change you make. Every change re-scores in code (no API call)
+   and, for a real run, is saved in the notebook with that job + resume,
+   so reopening the pair shows your edited ledger and the same number.
+   The written analysis (evaluators, hook, etc.) stays as the model wrote it. */
+let RUN = null;
+let LAST_REPORT = null;
+
+function _buildLedger(raw, resume, isDemo) {
+  const items = (raw.jdItems || []);
+  let proofStats = null, checkedItems = items;
+  if (!isDemo) {
+    const proof = verifyEvidence(items, resume);
+    checkedItems = proof.items;
+    proofStats = { checked: proof.checked, verified: proof.verified, downgraded: proof.downgraded };
+  }
+  // Store canonical words, so the dropdowns show exactly what the math scored.
+  const norm = _normalizeItems(checkedItems);
+  return {
+    jdItems: norm.items,
+    strengths: _normalizeStrengths(raw.strengths),
+    unrecognized: norm.unrecognized,
+    proofStats,
+  };
+}
+
+function startRun(raw, opts) {
+  // opts: { jd, resume, isDemo, ledger (saved, may include your edits), editedAt, savedAt }
+  RUN = {
+    id: opts.isDemo ? null : notebookId(opts.jd, opts.resume),
+    isDemo: !!opts.isDemo,
+    base: raw,                                   // the model's reply, untouched
+    vote: (raw.evaluators || []).map(e => ({ id: e.id, lean: (e.score ?? 50) >= 55 ? "apply" : "skip" })),
+    resume: opts.resume || '',
+    resumeLen: opts.isDemo ? (raw.resumeLen || 1500) : opts.resume.length,
+    jdLen: opts.isDemo ? (raw.jdLen || 1400) : opts.jd.length,
+    ledger: opts.ledger ? JSON.parse(JSON.stringify(opts.ledger)) : _buildLedger(raw, opts.resume, opts.isDemo),
+    editedAt: opts.editedAt || null,
+  };
+  LAST_REPORT = reportFromLedger();
+  return LAST_REPORT;
+}
+
+function reportFromLedger() {
+  // The model's narrative + the ledger's labels → a freshly computed score.
+  const d = JSON.parse(JSON.stringify(RUN.base));
+  d.jdItems = RUN.ledger.jdItems;
+  d.strengths = RUN.ledger.strengths;
+  const b = computeScore({ jdItems: d.jdItems, strengths: d.strengths, evaluators: RUN.vote, resumeLen: RUN.resumeLen, jdLen: RUN.jdLen });
+  b.unrecognized = RUN.ledger.unrecognized || 0;   // counted before the ledger stored clean words
+  b.proof = RUN.ledger.proofStats || null;
+  b.edits = d.jdItems.filter(x => x._human).length + d.strengths.filter(x => x._human).length;
+  d.survivabilityScore = b.score;
+  d.recommendation     = b.recommendation;
+  d.verdict            = b.verdict;
+  if (b.lowConfidence) d.confidenceLevel = "low";
+  d._brain = b;
+  return d;
+}
+
+function applyLedgerEdit(kind, index, field, value) {
+  if (!RUN) return;
+  const list = kind === 'item' ? RUN.ledger.jdItems : RUN.ledger.strengths;
+  const row = list && list[index];
+  if (!row) return;
+  row[field] = value;
+  row._human = true;
+  _redrawAfterLedgerChange();
+}
+
+function undoLedgerEdits() {
+  if (!RUN) return;
+  RUN.ledger = _buildLedger(RUN.base, RUN.resume, RUN.isDemo);
+  RUN.editedAt = null;
+  if (RUN.id) notebookSaveLedger(RUN.id, null, null);
+  _redrawAfterLedgerChange();
+}
+
+function _redrawAfterLedgerChange() {
+  LAST_REPORT = reportFromLedger();
+  render(LAST_REPORT);
+  if (RUN.id && RUN.ledger) {
+    const edited = LAST_REPORT._brain.edits > 0;
+    const when = edited ? Date.now() : null;
+    const saved = notebookSaveLedger(RUN.id, edited ? RUN.ledger : null, when);
+    RUN.editedAt = saved ? when : null;   // only claim "saved" when it really was
+  }
+  renderLedgerSection();
+}
+
+function notebookSaveLedger(id, ledger, editedAt) {
+  // Returns true only if the change really was written to the notebook.
+  try {
+    const nb = _readNotebook();
+    if (!nb[id]) return false;                    // nothing saved for this pair (e.g. storage blocked)
+    if (ledger) { nb[id].ledger = ledger; nb[id].editedAt = editedAt; }
+    else { delete nb[id].ledger; delete nb[id].editedAt; }
+    localStorage.setItem(NOTEBOOK_KEY, JSON.stringify(nb));
+    return true;
+  } catch (_) { return false; /* storage blocked or full: edits still work on screen */ }
+}
+
 /* ── SHOW A REPORT (fresh or saved) ──────────────────────────────────────
-   Both paths go through the same scoring brain, so a saved result is scored
-   by the same math as a fresh one. savedAt is a timestamp for a saved
-   result, or null for a fresh one. */
-function showReport(raw, jd, resume, savedAt) {
-  // Work on a copy, so the saved labels are never changed by scoring.
-  const parsedData = JSON.parse(JSON.stringify(raw));
-  // ── deterministic scoring: the model labelled; the number is COMPUTED ──
+   entry is a notebook entry ({ report, ledger?, editedAt? }) or a fresh
+   reply wrapped as { report }. savedAt is a timestamp for a saved result,
+   or null for a fresh one. Everything goes through the ledger and the same
+   scoring brain, so a saved result is scored by the same math as a fresh one. */
+function showReport(entry, jd, resume, savedAt) {
+  const raw = JSON.parse(JSON.stringify(entry.report));
   // No labels means nothing for the math to score. Stop with a clear error
   // rather than show a number the model made up itself.
-  if (!Array.isArray(parsedData.jdItems) || !parsedData.jdItems.length) {
+  if (!Array.isArray(raw.jdItems) || !raw.jdItems.length) {
     throw new Error('The analysis came back without requirement labels, so no score could be computed');
   }
-  {
-    // Proof check first: a "match" with no resume quote behind it becomes "missing".
-    const proof = verifyEvidence(parsedData.jdItems, resume);
-    parsedData.jdItems = proof.items;
-    const _vote = (parsedData.evaluators || []).map(e => ({ id: e.id, lean: (e.score ?? 50) >= 55 ? "apply" : "skip" }));
-    const _b = computeScore({ jdItems: parsedData.jdItems, strengths: parsedData.strengths, evaluators: _vote, resumeLen: resume.length, jdLen: jd.length });
-    _b.proof = { checked: proof.checked, verified: proof.verified, downgraded: proof.downgraded };
-    parsedData.survivabilityScore = _b.score;
-    parsedData.recommendation     = _b.recommendation;
-    parsedData.verdict            = _b.verdict;
-    if (_b.lowConfidence) parsedData.confidenceLevel = "low";
-    parsedData._brain = _b;
-  }
-  render(parsedData);
+  const savedLedger = entry.ledger && Array.isArray(entry.ledger.jdItems) ? entry.ledger : null;
+  const d = startRun(raw, { jd, resume, isDemo: false, ledger: savedLedger, editedAt: savedLedger ? entry.editedAt : null });
+  render(d);
+  renderLedgerSection();
   setSavedNote(savedAt);
   finishStepper();
 
@@ -490,7 +583,7 @@ async function runBrief(opts) {
     const saved = notebookGet(nbId);
     if (saved) {
       try {
-        showReport(saved.report, jd, resume, saved.savedAt);
+        showReport(saved, jd, resume, saved.savedAt);
         return;
       } catch (_) { /* saved result couldn't be shown: fall through to a fresh run */ }
     }
@@ -563,7 +656,7 @@ async function runBrief(opts) {
     const parsedData = JSON.parse(cleaned);
     // Show it, then write this reading in the notebook (as the model returned
     // it). Saving after the report draws means a broken report is never saved.
-    showReport(parsedData, jd, resume, null);
+    showReport({ report: parsedData }, jd, resume, null);
     notebookSave(nbId, parsedData);
 
   } catch(err) {

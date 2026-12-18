@@ -63,17 +63,12 @@ function runDemo() {
   // Short fake delay so the loading animation actually plays
   setTimeout(() => {
     const demo = JSON.parse(JSON.stringify(DEMO_DATA));
-    document.getElementById('section-ledger').style.display = 'none';
-    // route the demo through the SAME engine a real run uses — genuine output, not a fake number
-    if (demo.jdItems && demo.jdItems.length) {
-      const _vote = (demo.evaluators || []).map(e => ({ id: e.id, lean: (e.score ?? 50) >= 55 ? "apply" : "skip" }));
-      const _b = computeScore({ jdItems: demo.jdItems, strengths: demo.strengths, evaluators: _vote, resumeLen: demo.resumeLen || 1500, jdLen: demo.jdLen || 1400 });
-      demo.survivabilityScore = _b.score;
-      demo.recommendation     = _b.recommendation;
-      demo.verdict            = _b.verdict;
-      demo._brain = _b;
-    }
-    render(demo);
+    // Route the demo through the SAME ledger and engine a real run uses, so the
+    // number is computed, not canned, and the sample's labels can be edited too.
+    // (The sample has no resume, so there is no proof check and nothing is saved.)
+    const d = startRun(demo, { isDemo: true });
+    render(d);
+    renderLedgerSection();
     finishStepper();
     setTimeout(() => {
       document.getElementById('stage-loading').classList.remove('active');
@@ -105,7 +100,11 @@ function runFresh() {
 function resetToInput() {
   document.getElementById('stage-result').classList.remove('active');
   setSavedNote(null);
+  RUN = null;
+  LAST_REPORT = null;
   document.getElementById('section-ledger').style.display = 'none';
+  document.getElementById('ledgerCacheNote').style.display = 'none';
+  document.getElementById('ledgerActions').style.display = 'none';
   ['ledgerItems','ledgerStrengths'].forEach(id => { document.getElementById(id).innerHTML = ''; });
   ['credBullets','riskBullets','riskStages','evaluators','actions',
    'signalDeficits','companyWatchFor','scoreMetaChips','shapeRiskEvidence',
@@ -146,6 +145,7 @@ window.addEventListener('DOMContentLoaded', () => {
   document.getElementById('runBtn').addEventListener('click', runBrief);
   document.getElementById('resetBtn').addEventListener('click', resetToInput);
   document.getElementById('freshBtn').addEventListener('click', runFresh);
+  document.getElementById('undoEditsBtn').addEventListener('click', undoLedgerEdits);
   document.getElementById('openerCopyBtn').addEventListener('click', copyOpener);
  
 });
